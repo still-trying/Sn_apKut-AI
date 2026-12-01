@@ -238,14 +238,18 @@ export function UploadZone() {
         ) {
           let localRes: Response;
           try {
-            localRes = await fetch(LOCAL_WEBHOOK_URL, {
+            // Declare loopback targetAddressSpace for Chrome Local Network Access from HTTPS pages.
+            const localInit: RequestInit & { targetAddressSpace?: "loopback" } = {
               method: "POST",
               headers: { "Content-Type": contentType },
               body: binaryData,
-            });
-          } catch {
+              targetAddressSpace: "loopback",
+            };
+            localRes = await fetch(LOCAL_WEBHOOK_URL, localInit);
+          } catch (localErr) {
+            const reason = localErr instanceof Error ? localErr.message : String(localErr);
             throw new Error(
-              "Background removal engine is unreachable. Start your local n8n webhook on http://localhost:5678/webhook/remove bkgrnd, or set BG_REMOVAL_WEBHOOK_URL on your server.",
+              `Could not reach local n8n at http://localhost:5678/webhook/remove bkgrnd (${reason}). Allow Local Network Access for this site in Chrome, run the app locally, or tunnel n8n and set BG_REMOVAL_WEBHOOK_URL on Vercel.`,
             );
           }
 

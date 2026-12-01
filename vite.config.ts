@@ -50,7 +50,7 @@ export default defineConfig({
                   },
                   {
                     name: "vendor-bg-ai",
-                    test: /[\\/]node_modules[\\/](@imgly|onnxruntime-web)[\\/]/,
+                    test: /[\\/]node_modules[\\/](@huggingface|onnxruntime-web)[\\/]/,
                     priority: 12,
                     includeDependenciesRecursively: false,
                   },

@@ -59,27 +59,56 @@ let serverUpstreamReachable: boolean | null = null;
 let localWebhookReachable: boolean | null = null;
 let activeProgressHandler: ((status: string) => void) | null = null;
 
-const BG_AI_CONFIG = {
-  model: "isnet_fp16" as const,
-  output: { format: "image/png" as const },
-  progress: (key: string, current: number, total: number) => {
-    if (!activeProgressHandler) return;
-    if (key.startsWith("fetch:")) {
-      const pct = total > 0 ? Math.min(99, Math.round((current / total) * 100)) : 0;
-      activeProgressHandler(`Loading AI model (${pct}%)… First run caches locally.`);
-    } else if (key === "compute:encode") {
-      activeProgressHandler("Encoding transparent PNG…");
-    } else if (key.startsWith("compute:")) {
-      activeProgressHandler("Running AI background segmentation…");
-    }
-  },
+type RmbgRunner = {
+  model: (inputs: Record<string, unknown>) => Promise<{ output: unknown[] }>;
+  processor: (image: unknown) => Promise<{ pixel_values: unknown }>;
+  RawImage: typeof import("@huggingface/transformers").RawImage;
 };
+
+let rmbgRunnerPromise: Promise<RmbgRunner> | null = null;
+
+function loadBrowserRmbg(): Promise<RmbgRunner> {
+  if (typeof window === "undefined") {
+    return Promise.reject(new Error("Browser AI is only available in the browser."));
+  }
+  if (!rmbgRunnerPromise) {
+    rmbgRunnerPromise = (async () => {
+      const { AutoModel, AutoProcessor, RawImage } = await import("@huggingface/transformers");
+      const [model, processor] = await Promise.all([
+        AutoModel.from_pretrained("briaai/RMBG-1.4", {
+          // briaai/RMBG-1.4 config.json declares a custom Python class; load via generic ONNX session.
+          config: { model_type: "custom" } as never,
+          dtype: "q8",
+          device: "wasm",
+          progress_callback: (info) => {
+            if (!activeProgressHandler) return;
+            if (
+              info.status === "progress_total" ||
+              (info.status === "progress" && info.file?.endsWith(".onnx"))
+            ) {
+              const pct = Math.min(99, Math.round(info.progress));
+              activeProgressHandler(`Loading AI model (${pct}%)… First run caches locally.`);
+            }
+          },
+        }),
+        AutoProcessor.from_pretrained("briaai/RMBG-1.4"),
+      ]);
+      return {
+        model: model as unknown as RmbgRunner["model"],
+        processor: processor as unknown as RmbgRunner["processor"],
+        RawImage,
+      };
+    })().catch((err) => {
+      rmbgRunnerPromise = null;
+      throw err;
+    });
+  }
+  return rmbgRunnerPromise;
+}
 
 function preloadBrowserBgRemoval(): void {
   if (typeof window === "undefined" || navigator.onLine === false) return;
-  void import("@imgly/background-removal")
-    .then(({ preload }) => preload(BG_AI_CONFIG))
-    .catch(() => {});
+  void loadBrowserRmbg().catch(() => {});
 }
 
 async function runBrowserBgRemoval(
@@ -89,8 +118,19 @@ async function runBrowserBgRemoval(
   activeProgressHandler = onProgress;
   onProgress("Preparing AI background engine…");
   try {
-    const { removeBackground } = await import("@imgly/background-removal");
-    const resultBlob = await removeBackground(file, BG_AI_CONFIG);
+    const { model, processor, RawImage } = await loadBrowserRmbg();
+    onProgress("Running AI background segmentation…");
+    const image = await RawImage.fromBlob(file);
+    const { pixel_values } = await processor(image);
+    const { output } = await model({ input: pixel_values });
+    onProgress("Encoding transparent PNG…");
+    const maskTensor = (output[0] as { mul: (v: number) => { to: (t: string) => unknown } })
+      .mul(255)
+      .to("uint8");
+    const mask = await RawImage.fromTensor(maskTensor as never).resize(image.width, image.height);
+    const cutout = image.clone().rgba();
+    cutout.putAlpha(mask);
+    const resultBlob = (await cutout.toBlob("image/png")) as Blob;
     return await blobToDataUrl(resultBlob);
   } finally {
     activeProgressHandler = null;
@@ -350,7 +390,7 @@ export function UploadZone() {
         // 2. Universal fallback: run segmentation in-browser so any browser/profile works without n8n.
         if (!rawUrl) {
           rawUrl = await runBrowserBgRemoval(sourceFile, setProcessingStatus);
-          rawResponse = { source: "browser-ai", model: "isnet_fp16" };
+          rawResponse = { source: "browser-ai", model: "briaai/RMBG-1.4" };
         }
         usedClientFallback = true;
       }

@@ -8,14 +8,14 @@
 
 [![React](https://img.shields.io/badge/React-19.2.0-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://react.dev/)
 [![TanStack Start](https://img.shields.io/badge/TanStack_Start-1.168.60-FF4154?style=for-the-badge&logo=react&logoColor=white)](https://tanstack.com/start)
-[![Vite](https://img.shields.io/badge/Vite-8.3.6_(Rolldown)-646CFF?style=for-the-badge&logo=vite&logoColor=white)](https://vitejs.dev/)
+[![Vite](https://img.shields.io/badge/Vite-8.1.5_(Rolldown)-646CFF?style=for-the-badge&logo=vite&logoColor=white)](https://vitejs.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8.3-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4.2.1-06B6D4?style=for-the-badge&logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
 [![Supabase](https://img.shields.io/badge/Supabase-Auth_%26_PostgreSQL-3ECF8E?style=for-the-badge&logo=supabase&logoColor=white)](https://supabase.com/)
 [![Razorpay](https://img.shields.io/badge/Razorpay-Orders_API_%26_Checkout-02042B?style=for-the-badge&logo=razorpay&logoColor=3395FF)](https://razorpay.com/)
 [![Nitro](https://img.shields.io/badge/Nitro-Cloudflare_Module-F38020?style=for-the-badge&logo=cloudflare&logoColor=white)](https://nitro.unjs.io/)
 
-[Live Application](https://sn_ap_kut_ai.vercel.app) • [System Architecture](#-system-architecture) • [Execution Flows](#-execution-flows) • [Database & Schema](#-database-schema--rls) • [Developer API Reference](#-developer-api-reference) • [Local Setup](#-getting-started)
+[Live Application](https://sn-ap-kut-ai.vercel.app) • [System Architecture](#-system-architecture) • [Execution Flows](#-execution-flows) • [Database & Schema](#-database-schema--rls) • [Developer API Reference](#-developer-api-reference) • [Local Setup](#-getting-started)
 
 </div>
 
@@ -25,7 +25,7 @@
 
 **Sn_apKut AI** is a full-stack, commercial-ready Software-as-a-Service (SaaS) application and developer API designed for instant, high-precision AI background removal. Built on **TanStack Start**, **React 19**, **Vite 8 (Rolldown engine)**, **Supabase PostgreSQL & Auth**, and **Razorpay Payments**, it offers:
 
-1. **A Web Studio**: An interactive browser workspace featuring drag-and-drop uploads, clipboard image paste (`Ctrl+V`), real-time before/after comparison sliders, and one-click PNG downloads.
+1. **A Web Studio**: An interactive browser workspace featuring drag-and-drop uploads, clipboard image paste (`Ctrl+V`), side-by-side Original vs. Result comparison previews, and one-click PNG downloads.
 2. **A Developer REST API (`/api/v1/remove-bg`)**: A secure server endpoint accepting raw binary or multipart uploads, authenticated via Developer Secret Keys (`sk_live_...`) or Supabase session tokens, with atomic server-side quota deduction.
 3. **Monetization & Billing**: A tiered credit and subscription engine powered by Razorpay with server-side HMAC-SHA256 signature verification, transaction history, and printable PDF invoices.
 4. **Comprehensive Observability**: A lightweight health check endpoint (`/api/health`) for uptime monitoring (UptimeRobot, BetterStack, Pingdom).
@@ -35,9 +35,10 @@
 ## ⚡ Core Features & Capabilities
 
 ### 🎨 1. Interactive Web Studio
-- **Flexible Image Ingestion**: Drag and drop images, browse locally, pick from sample portraits/products, or paste directly from the clipboard (`Ctrl+V`).
-- **Interactive Before / After Split Slider**: Smooth, draggable comparison view to inspect fine edges, hair detail, and alpha transparency masks.
+- **Flexible Image Ingestion**: Drag and drop images, browse locally, or paste directly from the clipboard (`Ctrl+V` / Paste button).
+- **Side-by-Side Comparison Preview**: Original image and transparent PNG result displayed side-by-side over a checkerboard canvas.
 - **Client-Side Guardrails**: Enforces file format constraints (JPEG, PNG, WEBP) and maximum file size (10 MB in the web UI) before uploading.
+- **Local n8n Fallback**: Calls `/api/v1/remove-bg` first; if the server defaults to `localhost:5678` and cannot reach it from a cloud deployment (`502 UPSTREAM_UNREACHABLE`), falls back to calling `http://localhost:5678/webhook/remove%20bkgrnd` directly from the browser.
 - **Instant High-Quality PNG Export**: Downloads transparent cutouts directly to your device.
 
 ### 🔑 2. Developer REST API (`/api/v1/remove-bg`)
@@ -457,7 +458,7 @@ POST /api/v1/remove-bg
 | `401` | `Unauthorized` | Missing or invalid Bearer token / `sk_live_...` key. |
 | `402` | `Payment Required` | Free credit balance exhausted (0 remaining). |
 | `413` | `Payload Too Large` | Image payload exceeds the 15 MB server limit. |
-| `502` | `Bad Gateway` | Upstream ML service unreachable or returned invalid data. |
+| `502` | `Bad Gateway` | Upstream ML service unreachable (`code: "UPSTREAM_UNREACHABLE"`, with `isLocalUpstream` flag for Web Studio browser fallback) or returned invalid data. |
 
 ---
 
@@ -465,7 +466,7 @@ POST /api/v1/remove-bg
 
 #### cURL (Binary Streaming)
 ```bash
-curl -X POST "https://sn_ap_kut_ai.vercel.app/api/v1/remove-bg" \
+curl -X POST "https://sn-ap-kut-ai.vercel.app/api/v1/remove-bg" \
   -H "Authorization: Bearer sk_live_your_api_key_here" \
   -H "Content-Type: image/png" \
   --data-binary "@portrait.png"
@@ -473,7 +474,7 @@ curl -X POST "https://sn_ap_kut_ai.vercel.app/api/v1/remove-bg" \
 
 #### cURL (Multipart Form Upload)
 ```bash
-curl -X POST "https://sn_ap_kut_ai.vercel.app/api/v1/remove-bg" \
+curl -X POST "https://sn-ap-kut-ai.vercel.app/api/v1/remove-bg" \
   -H "Authorization: Bearer sk_live_your_api_key_here" \
   -F "image=@portrait.jpg"
 ```
@@ -483,7 +484,7 @@ curl -X POST "https://sn_ap_kut_ai.vercel.app/api/v1/remove-bg" \
 import requests
 
 API_KEY = "sk_live_your_api_key_here"
-URL = "https://sn_ap_kut_ai.vercel.app/api/v1/remove-bg"
+URL = "https://sn-ap-kut-ai.vercel.app/api/v1/remove-bg"
 
 with open("photo.png", "rb") as f:
     response = requests.post(
@@ -507,7 +508,7 @@ import fs from "node:fs";
 async function removeBackground(imagePath: string, apiKey: string) {
   const fileBuffer = fs.readFileSync(imagePath);
 
-  const response = await fetch("https://sn_ap_kut_ai.vercel.app/api/v1/remove-bg", {
+  const response = await fetch("https://sn-ap-kut-ai.vercel.app/api/v1/remove-bg", {
     method: "POST",
     headers: {
       "Authorization": `Bearer ${apiKey}`,
@@ -536,7 +537,7 @@ async function removeBackground(imagePath: string, apiKey: string) {
 | **Full-Stack Router** | [TanStack Start](https://tanstack.com/start) | `1.168.60` | Full-stack SSR & Type-Safe Server Functions (`createServerFn`) |
 | **Client Router** | [TanStack Router](https://tanstack.com/router) | `1.170.41` | Type-safe file-based client routing |
 | **Client State / Cache** | [TanStack Query](https://tanstack.com/query) | `^5.101.1` | Async server state synchronization |
-| **Bundler & Build Tool** | [Vite](https://vitejs.dev/) | `^8.1.5` / `8.3.6` | Next-generation bundler with Rolldown engine |
+| **Bundler & Build Tool** | [Vite](https://vitejs.dev/) | `^8.1.5` | Next-generation bundler with Rolldown engine |
 | **Server / Edge Engine** | [Nitro](https://nitro.unjs.io/) | `3.0.260603-beta` | Cloudflare Workers / Node.js preset server engine |
 | **Styling** | [Tailwind CSS](https://tailwindcss.com/) | `^4.2.1` | Modern utility-first CSS |
 | **UI Components** | [Radix UI](https://www.radix-ui.com/) | Latest | Accessible unstyled primitives (Dialog, Tabs, Slider, etc.) |
@@ -574,15 +575,17 @@ Sn_apKut-AI/
 ├── public/                       # Static public assets (icons, logo, robots.txt)
 │   ├── favicon.png
 │   ├── snapkut-icon.png
+│   ├── snapkut-icon-white.png
 │   ├── snapkut-logo.png
 │   └── robots.txt
 ├── src/
+│   ├── assets/                   # Bundled brand image assets & manifests
 │   ├── components/               # React UI components
 │   │   ├── site/                 # Application feature components
 │   │   │   ├── Header.tsx        # Top navigation & user session badge
 │   │   │   ├── Footer.tsx        # Global footer with policies & branding
-│   │   │   ├── UploadZone.tsx    # Drag-drop zone, before/after slider & download
-│   │   │   └── HistoryGallery.tsx# Recent cutouts gallery modal
+│   │   │   ├── UploadZone.tsx    # Drag-drop zone, side-by-side preview, fallback & download
+│   │   │   └── HistoryGallery.tsx# Recent cutouts inline gallery
 │   │   └── ui/                   # Reusable Radix UI / ShadCN atoms
 │   ├── contexts/
 │   │   └── auth-context.tsx      # AuthProvider: session management & OAuth
@@ -592,13 +595,16 @@ Sn_apKut-AI/
 │   │   └── use-mobile.tsx        # Viewport breakpoint detection hook
 │   ├── lib/
 │   │   ├── supabase.ts           # Supabase client, queries & helper functions
-│   │   ├── server-auth.ts        # Server functions: register & delete account
+│   │   ├── server-auth.ts        # Server functions: register, delete account, delete cutout
 │   │   ├── server-payment.ts     # Server functions: Razorpay orders & verification
 │   │   ├── server-contact.ts     # Server functions: Support ticket storage
 │   │   ├── razorpay.ts           # Client-side Razorpay modal launcher
 │   │   ├── credits-storage.ts    # Guest credits fallback storage
 │   │   ├── history-storage.ts    # Local cutout history storage
-│   │   └── utils.ts              # Tailwind class merge helper (cn)
+│   │   ├── error-capture.ts      # Server error capture for SSR recovery
+│   │   ├── error-page.ts         # Fallback 500 HTML error page
+│   │   ├── lovable-error-reporting.ts # Client error boundary telemetry hook
+│   │   └── utils.ts              # Tailwind class merge (cn) & webhook response helpers
 │   ├── routes/                   # TanStack Start file-based route definitions
 │   │   ├── __root.tsx            # Global layout wrapper
 │   │   ├── index.tsx             # Landing page & primary Web Studio
@@ -612,7 +618,10 @@ Sn_apKut-AI/
 │   ├── server/
 │   │   └── api-remove-bg.ts      # REST API route handler for /api/v1/remove-bg
 │   ├── router.tsx                # TanStack Router configuration
-│   └── server.ts                 # Nitro server entry: /api/health, /api/v1/remove-bg, SSR
+│   ├── routeTree.gen.ts          # Auto-generated TanStack route tree
+│   ├── server.ts                 # Nitro server entry: /api/health, /api/v1/remove-bg, SSR
+│   ├── start.ts                  # TanStack Start middleware (error + CSRF)
+│   └── styles.css                # Tailwind CSS theme tokens & utilities
 ├── .env.example                  # Environment variable template
 ├── package.json                  # Dependencies & scripts
 ├── tsconfig.json                 # TypeScript compiler configuration
@@ -670,7 +679,10 @@ VITE_SUPPORT_EMAIL="support@snapkut.ai"
 VITE_SUPPORT_PHONE="+91 98765 43210"
 VITE_BUSINESS_ADDRESS="Plot No. 42, Hitech City Main Road, Madhapur, Hyderabad, Telangana 500081, India"
 
-# Upstream ML / Background Removal Webhook (Optional; defaults to local instance)
+# Upstream ML / Background Removal Webhook
+# For local n8n, leave unset (defaults to http://localhost:5678/webhook/remove bkgrnd;
+# cloud deployments automatically fall back to browser -> localhost:5678 when unset).
+# For server-side processing in cloud deployments, set a publicly reachable URL:
 BG_REMOVAL_WEBHOOK_URL=http://localhost:5678/webhook/remove%20bkgrnd
 ```
 

@@ -17,18 +17,17 @@ import {
   Clock,
   Lock,
 } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { cn, extractUrlFromResponse, parseWebhookResponseText } from "@/lib/utils";
 import { useCutoutHistory } from "@/hooks/use-cutout-history";
 import { HistoryGallery } from "@/components/site/HistoryGallery";
 import { useUserCredits } from "@/hooks/use-user-credits";
-import { canProcessImage, deductCreditOnSuccess } from "@/lib/credits-storage";
+import { deductCreditOnSuccess } from "@/lib/credits-storage";
 import { openRazorpayCheckout, verifyAndApplyPayment } from "@/lib/razorpay";
 import { useAuth } from "@/contexts/auth-context";
 import {
   supabase,
   deductUserCredit,
   saveCutoutRecord,
-  upgradeProfileToPro,
   updateCutoutRecordName,
   deleteCutoutRecord,
   clearUserCutoutHistory,
@@ -37,6 +36,7 @@ import { toast } from "sonner";
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const ALLOWED = ["image/jpeg", "image/png", "image/webp"];
+const LOCAL_WEBHOOK_URL = "http://localhost:5678/webhook/remove%20bkgrnd";
 
 type State = "idle" | "ready" | "processing" | "done";
 
@@ -187,40 +187,99 @@ export function UploadZone() {
       }
 
       const binaryData = await sourceFile.arrayBuffer();
+      const contentType = sourceFile.type || "application/octet-stream";
 
       const response = await fetch("/api/v1/remove-bg", {
         method: "POST",
         headers: {
           Authorization: `Bearer ${token}`,
-          "Content-Type": sourceFile.type || "application/octet-stream",
+          "Content-Type": contentType,
         },
         body: binaryData,
       });
 
-      if (!response.ok) {
-        let errJson: { error?: string; details?: string } = {};
+      let rawUrl: string | null = null;
+      let resultPlan = effectivePlan;
+      let resultCredits: number | string = effectivePlan === "pro" ? "unlimited" : Math.max(0, effectiveCredits - 1);
+      let rawResponse: Record<string, unknown> = {};
+      let usedLocalFallback = false;
+
+      if (response.ok) {
+        const resData = (await response.json()) as {
+          success: boolean;
+          url: string;
+          creditsRemaining: number | string;
+          plan: string;
+        };
+        rawUrl = resData.url || null;
+        resultPlan = resData.plan === "pro" ? "pro" : "free";
+        resultCredits = resData.creditsRemaining;
+        rawResponse = resData as Record<string, unknown>;
+      } else {
+        let errJson: {
+          error?: string;
+          details?: string;
+          upstreamMessage?: string;
+          code?: string;
+          isLocalUpstream?: boolean;
+        } = {};
         try {
-          errJson = (await response.json()) as { error?: string; details?: string };
+          errJson = (await response.json()) as typeof errJson;
         } catch {
           // Ignore parse error
         }
-        throw new Error(
-          errJson.error || errJson.details || `Processing failed with status ${response.status}.`
-        );
+
+        // Cloud deployments cannot reach the user's localhost:5678 n8n instance;
+        // fall back to direct browser -> localhost call when the server defaults to localhost.
+        if (
+          response.status === 502 &&
+          errJson.code === "UPSTREAM_UNREACHABLE" &&
+          errJson.isLocalUpstream
+        ) {
+          let localRes: Response;
+          try {
+            localRes = await fetch(LOCAL_WEBHOOK_URL, {
+              method: "POST",
+              headers: { "Content-Type": contentType },
+              body: binaryData,
+            });
+          } catch {
+            throw new Error(
+              "Background removal engine is unreachable. Start your local n8n webhook on http://localhost:5678/webhook/remove bkgrnd, or set BG_REMOVAL_WEBHOOK_URL on your server.",
+            );
+          }
+
+          if (!localRes.ok) {
+            const localErrText = await localRes.text().catch(() => "");
+            throw new Error(
+              `Local webhook returned status ${localRes.status}${localErrText ? `: ${localErrText}` : ""}`,
+            );
+          }
+
+          const localText = await localRes.text();
+          const localData = parseWebhookResponseText(localText);
+          rawUrl = extractUrlFromResponse(localData);
+          rawResponse =
+            typeof localData === "object" && localData !== null
+              ? (localData as Record<string, unknown>)
+              : { url: rawUrl };
+          usedLocalFallback = true;
+        } else {
+          const message = [errJson.error, errJson.details || errJson.upstreamMessage]
+            .filter(Boolean)
+            .join(" ");
+          throw new Error(message || `Processing failed with status ${response.status}.`);
+        }
       }
 
-      const resData = (await response.json()) as {
-        success: boolean;
-        url: string;
-        creditsRemaining: number | string;
-        plan: string;
-      };
-
-      if (!resData.url) {
+      if (!rawUrl) {
         throw new Error('The processing service returned a response without a valid "url" field.');
       }
 
-      const outputUrl = new URL(resData.url);
+      const outputUrl = new URL(rawUrl);
+      if (outputUrl.protocol !== "http:" && outputUrl.protocol !== "https:") {
+        throw new Error("The processing service returned an unsupported image URL scheme.");
+      }
       if (
         typeof window !== "undefined" &&
         window.location.protocol === "https:" &&
@@ -235,6 +294,22 @@ export function UploadZone() {
       setResultUrl(finalUrl);
       setState("done");
 
+      if (usedLocalFallback) {
+        try {
+          const creditRes = await deductUserCredit(user.id);
+          resultPlan = creditRes.plan;
+          resultCredits = creditRes.plan === "pro" ? "unlimited" : creditRes.remaining;
+          await saveCutoutRecord(user.id, {
+            imageName: sourceFile.name || "image.png",
+            imageSize: sourceFile.size,
+            resultUrl: finalUrl,
+            rawResponse,
+          });
+        } catch (dbErr) {
+          console.warn("Local fallback DB sync warning:", dbErr);
+        }
+      }
+
       // Update local storage credit cache & refresh Supabase profile
       deductCreditOnSuccess();
       await refreshProfile();
@@ -244,13 +319,13 @@ export function UploadZone() {
         name: sourceFile.name || "image.png",
         size: sourceFile.size,
         resultUrl: finalUrl,
-        rawResponse: resData as Record<string, unknown>,
+        rawResponse,
       });
 
-      if (resData.plan === "pro") {
+      if (resultPlan === "pro") {
         toast.success("Background removed! (Pro Unlimited)");
       } else {
-        toast.success(`Background removed! 1 credit used (${resData.creditsRemaining} remaining today).`);
+        toast.success(`Background removed! 1 credit used (${resultCredits} remaining today).`);
       }
     } catch (requestError) {
       setState("ready");

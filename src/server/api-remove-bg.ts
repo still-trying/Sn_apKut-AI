@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import { extractUrlFromResponse, parseWebhookResponseText } from "../lib/utils";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -27,42 +28,6 @@ function getAdminClient() {
       persistSession: false,
     },
   });
-}
-
-function extractUrlFromResponse(data: unknown): string | null {
-  if (typeof data === "string" && (data.startsWith("http://") || data.startsWith("https://"))) {
-    return data.trim();
-  }
-
-  if (Array.isArray(data) && data.length > 0) {
-    const first = data[0];
-    if (typeof first === "string" && (first.startsWith("http://") || first.startsWith("https://"))) {
-      return first.trim();
-    }
-    if (first && typeof first === "object") {
-      const candidate = (first as Record<string, unknown>)["url"];
-      if (typeof candidate === "string") return candidate.trim();
-    }
-  }
-
-  if (data && typeof data === "object") {
-    const obj = data as Record<string, unknown>;
-    if (typeof obj["url"] === "string") return obj["url"].trim();
-
-    const nestedData = obj["data"];
-    if (nestedData && typeof nestedData === "object") {
-      const nestedUrl = (nestedData as Record<string, unknown>)["url"];
-      if (typeof nestedUrl === "string") return nestedUrl.trim();
-    }
-
-    const nestedResult = obj["result"];
-    if (nestedResult && typeof nestedResult === "object") {
-      const nestedUrl = (nestedResult as Record<string, unknown>)["url"];
-      if (typeof nestedUrl === "string") return nestedUrl.trim();
-    }
-  }
-
-  return null;
 }
 
 export async function handleRemoveBgApi(request: Request): Promise<Response> {
@@ -209,10 +174,13 @@ export async function handleRemoveBgApi(request: Request): Promise<Response> {
       process.env["BG_REMOVAL_WEBHOOK_URL"] ||
       process.env["VITE_BG_REMOVAL_WEBHOOK_URL"] ||
       "http://localhost:5678/webhook/remove bkgrnd";
+    const isLocalUpstream = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(upstreamUrl);
+    // Avoid double-encoding %20 when upstreamUrl is already percent-encoded.
+    const targetUrl = /\s/.test(upstreamUrl) ? encodeURI(upstreamUrl) : upstreamUrl;
 
     let upstreamRes: Response;
     try {
-      upstreamRes = await fetch(encodeURI(upstreamUrl), {
+      upstreamRes = await fetch(targetUrl, {
         method: "POST",
         headers: {
           "Content-Type": imageType,
@@ -224,6 +192,8 @@ export async function handleRemoveBgApi(request: Request): Promise<Response> {
       return new Response(
         JSON.stringify({
           error: "Background removal engine is currently unreachable.",
+          code: "UPSTREAM_UNREACHABLE",
+          isLocalUpstream,
           details: `Could not connect to upstream ML webhook (${upstreamUrl}). If you are running locally, ensure your n8n / model is running. For cloud deployments, configure the BG_REMOVAL_WEBHOOK_URL environment variable.`,
         }),
         { status: 502, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } }
@@ -242,12 +212,7 @@ export async function handleRemoveBgApi(request: Request): Promise<Response> {
     }
 
     const responseText = await upstreamRes.text();
-    let upstreamData: unknown;
-    try {
-      upstreamData = JSON.parse(responseText);
-    } catch {
-      upstreamData = responseText;
-    }
+    const upstreamData = parseWebhookResponseText(responseText);
 
     const extractedUrl = extractUrlFromResponse(upstreamData);
     if (!extractedUrl) {

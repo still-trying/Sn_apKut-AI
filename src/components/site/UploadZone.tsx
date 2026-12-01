@@ -60,7 +60,7 @@ let localWebhookReachable: boolean | null = null;
 let activeProgressHandler: ((status: string) => void) | null = null;
 
 const BG_AI_CONFIG = {
-  model: "isnet_quint8" as const,
+  model: "isnet_fp16" as const,
   output: { format: "image/png" as const },
   progress: (key: string, current: number, total: number) => {
     if (!activeProgressHandler) return;
@@ -350,7 +350,7 @@ export function UploadZone() {
         // 2. Universal fallback: run segmentation in-browser so any browser/profile works without n8n.
         if (!rawUrl) {
           rawUrl = await runBrowserBgRemoval(sourceFile, setProcessingStatus);
-          rawResponse = { source: "browser-ai", model: "isnet_quint8" };
+          rawResponse = { source: "browser-ai", model: "isnet_fp16" };
         }
         usedClientFallback = true;
       }

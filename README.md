@@ -38,7 +38,7 @@
 - **Flexible Image Ingestion**: Drag and drop images, browse locally, or paste directly from the clipboard (`Ctrl+V` / Paste button).
 - **Side-by-Side Comparison Preview**: Original image and transparent PNG result displayed side-by-side over a checkerboard canvas.
 - **Client-Side Guardrails**: Enforces file format constraints (JPEG, PNG, WEBP) and maximum file size (10 MB in the web UI) before uploading.
-- **Automatic Multi-Tier Fallback**: Calls `/api/v1/remove-bg` first; if the server returns `502 UPSTREAM_UNREACHABLE`, tries local n8n (`http://localhost:5678/webhook/remove%20bkgrnd`) when applicable, and automatically falls back to in-browser AI segmentation (`@imgly/background-removal`, `isnet_quint8`) so every browser and profile works without local setup.
+- **Automatic Multi-Tier Fallback**: Calls `/api/v1/remove-bg` first; if the server returns `502 UPSTREAM_UNREACHABLE`, tries local n8n (`http://localhost:5678/webhook/remove%20bkgrnd`) when applicable, and automatically falls back to in-browser AI segmentation (`@imgly/background-removal`, `isnet_fp16`) so every browser and profile works without local setup.
 - **Instant High-Quality PNG Export**: Downloads transparent cutouts directly to your device.
 
 ### 🔑 2. Developer REST API (`/api/v1/remove-bg`)

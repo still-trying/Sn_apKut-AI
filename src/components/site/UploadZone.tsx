@@ -55,13 +55,46 @@ function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-async function runBrowserBgRemoval(file: File): Promise<string> {
-  const { removeBackground } = await import("@imgly/background-removal");
-  const resultBlob = await removeBackground(file, {
-    model: "isnet_quint8",
-    output: { format: "image/png" },
-  });
-  return blobToDataUrl(resultBlob);
+let serverUpstreamReachable: boolean | null = null;
+let localWebhookReachable: boolean | null = null;
+let activeProgressHandler: ((status: string) => void) | null = null;
+
+const BG_AI_CONFIG = {
+  model: "isnet_quint8" as const,
+  output: { format: "image/png" as const },
+  progress: (key: string, current: number, total: number) => {
+    if (!activeProgressHandler) return;
+    if (key.startsWith("fetch:")) {
+      const pct = total > 0 ? Math.min(99, Math.round((current / total) * 100)) : 0;
+      activeProgressHandler(`Loading AI model (${pct}%)… First run caches locally.`);
+    } else if (key === "compute:encode") {
+      activeProgressHandler("Encoding transparent PNG…");
+    } else if (key.startsWith("compute:")) {
+      activeProgressHandler("Running AI background segmentation…");
+    }
+  },
+};
+
+function preloadBrowserBgRemoval(): void {
+  if (typeof window === "undefined" || navigator.onLine === false) return;
+  void import("@imgly/background-removal")
+    .then(({ preload }) => preload(BG_AI_CONFIG))
+    .catch(() => {});
+}
+
+async function runBrowserBgRemoval(
+  file: File,
+  onProgress: (status: string) => void,
+): Promise<string> {
+  activeProgressHandler = onProgress;
+  onProgress("Preparing AI background engine…");
+  try {
+    const { removeBackground } = await import("@imgly/background-removal");
+    const resultBlob = await removeBackground(file, BG_AI_CONFIG);
+    return await blobToDataUrl(resultBlob);
+  } finally {
+    activeProgressHandler = null;
+  }
 }
 
 export function UploadZone() {
@@ -74,6 +107,7 @@ export function UploadZone() {
   const [sourceFile, setSourceFile] = useState<File | null>(null);
   const [resultUrl, setResultUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [processingStatus, setProcessingStatus] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
 
   const { history, addItem, removeItem, renameItem, clear } = useCutoutHistory();
@@ -111,6 +145,19 @@ export function UploadZone() {
     }
   }, [user, activeTab]);
 
+  // Warm up browser AI fallback in the background on cloud hosts once signed in.
+  useEffect(() => {
+    if (
+      user &&
+      typeof window !== "undefined" &&
+      window.location.hostname !== "localhost" &&
+      window.location.hostname !== "127.0.0.1" &&
+      serverUpstreamReachable !== true
+    ) {
+      preloadBrowserBgRemoval();
+    }
+  }, [user]);
+
   const handleFile = useCallback((file: File) => {
     setError(null);
     if (!ALLOWED.includes(file.type)) {
@@ -130,6 +177,9 @@ export function UploadZone() {
     setResultUrl(null);
     setState("ready");
     setActiveTab("workspace");
+    if (serverUpstreamReachable !== true) {
+      preloadBrowserBgRemoval();
+    }
   }, []);
 
   const removeBackground = async () => {
@@ -193,6 +243,7 @@ export function UploadZone() {
 
     setError(null);
     setResultUrl(null);
+    setProcessingStatus("Sending image to AI processing engine…");
     setState("processing");
 
     try {
@@ -204,88 +255,104 @@ export function UploadZone() {
         throw new Error("Authentication session expired. Please sign in again.");
       }
 
-      const binaryData = await sourceFile.arrayBuffer();
       const contentType = sourceFile.type || "application/octet-stream";
-
-      const response = await fetch("/api/v1/remove-bg", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": contentType,
-        },
-        body: binaryData,
-      });
 
       let rawUrl: string | null = null;
       let resultPlan = effectivePlan;
       let resultCredits: number | string = effectivePlan === "pro" ? "unlimited" : Math.max(0, effectiveCredits - 1);
       let rawResponse: Record<string, unknown> = {};
       let usedClientFallback = false;
+      let shouldTryFallback = serverUpstreamReachable === false;
+      let isLocalUpstream = true;
 
-      if (response.ok) {
-        const resData = (await response.json()) as {
-          success: boolean;
-          url: string;
-          creditsRemaining: number | string;
-          plan: string;
-        };
-        rawUrl = resData.url || null;
-        resultPlan = resData.plan === "pro" ? "pro" : "free";
-        resultCredits = resData.creditsRemaining;
-        rawResponse = resData as Record<string, unknown>;
-      } else {
-        let errJson: {
-          error?: string;
-          details?: string;
-          upstreamMessage?: string;
-          code?: string;
-          isLocalUpstream?: boolean;
-        } = {};
-        try {
-          errJson = (await response.json()) as typeof errJson;
-        } catch {
-          // Ignore parse error
-        }
+      if (!shouldTryFallback) {
+        const binaryData = await sourceFile.arrayBuffer();
+        const response = await fetch("/api/v1/remove-bg", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": contentType,
+          },
+          body: binaryData,
+        });
 
-        if (response.status === 502 && errJson.code === "UPSTREAM_UNREACHABLE") {
-          // 1. Try local n8n webhook if server defaulted to localhost (works when LNA is permitted).
-          if (errJson.isLocalUpstream) {
-            try {
-              const localInit: RequestInit & { targetAddressSpace?: "loopback" } = {
-                method: "POST",
-                headers: { "Content-Type": contentType },
-                body: binaryData,
-                targetAddressSpace: "loopback",
-              };
-              const localRes = await fetch(LOCAL_WEBHOOK_URL, localInit);
-              if (localRes.ok) {
-                const localText = await localRes.text();
-                const localData = parseWebhookResponseText(localText);
-                rawUrl = extractUrlFromResponse(localData);
-                if (rawUrl) {
-                  rawResponse =
-                    typeof localData === "object" && localData !== null
-                      ? (localData as Record<string, unknown>)
-                      : { url: rawUrl };
-                }
-              }
-            } catch {
-              // Ignore local webhook failure and fall back to universal in-browser AI.
-            }
-          }
-
-          // 2. Universal fallback: run segmentation in-browser so any browser/profile works without n8n.
-          if (!rawUrl) {
-            rawUrl = await runBrowserBgRemoval(sourceFile);
-            rawResponse = { source: "browser-ai", model: "isnet_quint8" };
-          }
-          usedClientFallback = true;
+        if (response.ok) {
+          serverUpstreamReachable = true;
+          const resData = (await response.json()) as {
+            success: boolean;
+            url: string;
+            creditsRemaining: number | string;
+            plan: string;
+          };
+          rawUrl = resData.url || null;
+          resultPlan = resData.plan === "pro" ? "pro" : "free";
+          resultCredits = resData.creditsRemaining;
+          rawResponse = resData as Record<string, unknown>;
         } else {
-          const message = [errJson.error, errJson.details || errJson.upstreamMessage]
-            .filter(Boolean)
-            .join(" ");
-          throw new Error(message || `Processing failed with status ${response.status}.`);
+          let errJson: {
+            error?: string;
+            details?: string;
+            upstreamMessage?: string;
+            code?: string;
+            isLocalUpstream?: boolean;
+          } = {};
+          try {
+            errJson = (await response.json()) as typeof errJson;
+          } catch {
+            // Ignore parse error
+          }
+
+          if (response.status === 502 && errJson.code === "UPSTREAM_UNREACHABLE") {
+            serverUpstreamReachable = false;
+            shouldTryFallback = true;
+            isLocalUpstream = Boolean(errJson.isLocalUpstream);
+          } else {
+            const message = [errJson.error, errJson.details || errJson.upstreamMessage]
+              .filter(Boolean)
+              .join(" ");
+            throw new Error(message || `Processing failed with status ${response.status}.`);
+          }
         }
+      }
+
+      if (shouldTryFallback) {
+        // 1. Try local n8n webhook if server defaulted to localhost and hasn't failed this session.
+        if (isLocalUpstream && localWebhookReachable !== false) {
+          try {
+            const binaryData = await sourceFile.arrayBuffer();
+            const localInit: RequestInit & { targetAddressSpace?: "loopback" } = {
+              method: "POST",
+              headers: { "Content-Type": contentType },
+              body: binaryData,
+              signal: AbortSignal.timeout(4000),
+              targetAddressSpace: "loopback",
+            };
+            const localRes = await fetch(LOCAL_WEBHOOK_URL, localInit);
+            if (localRes.ok) {
+              localWebhookReachable = true;
+              const localText = await localRes.text();
+              const localData = parseWebhookResponseText(localText);
+              rawUrl = extractUrlFromResponse(localData);
+              if (rawUrl) {
+                rawResponse =
+                  typeof localData === "object" && localData !== null
+                    ? (localData as Record<string, unknown>)
+                    : { url: rawUrl };
+              }
+            } else {
+              localWebhookReachable = false;
+            }
+          } catch {
+            localWebhookReachable = false;
+          }
+        }
+
+        // 2. Universal fallback: run segmentation in-browser so any browser/profile works without n8n.
+        if (!rawUrl) {
+          rawUrl = await runBrowserBgRemoval(sourceFile, setProcessingStatus);
+          rawResponse = { source: "browser-ai", model: "isnet_quint8" };
+        }
+        usedClientFallback = true;
       }
 
       if (!rawUrl) {
@@ -620,7 +687,7 @@ export function UploadZone() {
                         <LoaderCircle className="size-8 animate-spin text-primary" />
                         <p className="font-semibold text-foreground">Removing background…</p>
                         <p className="text-xs text-muted-foreground">
-                          Sending image to AI processing engine. This usually takes 2-5 seconds.
+                          {processingStatus ?? "Sending image to AI processing engine. This usually takes 2-5 seconds."}
                         </p>
                       </>
                     ) : (

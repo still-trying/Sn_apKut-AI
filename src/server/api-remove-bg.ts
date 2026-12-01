@@ -128,7 +128,27 @@ export async function handleRemoveBgApi(request: Request): Promise<Response> {
       );
     }
 
-    // 4. Extract Image Binary Payload
+    // 4. Fail fast before reading large upload bodies when cloud runtime only has localhost fallback.
+    const upstreamUrl =
+      process.env["BG_REMOVAL_WEBHOOK_URL"] ||
+      process.env["VITE_BG_REMOVAL_WEBHOOK_URL"] ||
+      "http://localhost:5678/webhook/remove bkgrnd";
+    const isLocalUpstream = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(upstreamUrl);
+    const requestHost = request.headers.get("host") || "";
+    const isLocalHost = /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(requestHost);
+    if (isLocalUpstream && requestHost && !isLocalHost) {
+      return new Response(
+        JSON.stringify({
+          error: "Background removal engine is currently unreachable.",
+          code: "UPSTREAM_UNREACHABLE",
+          isLocalUpstream: true,
+          details: `Could not connect to upstream ML webhook (${upstreamUrl}) from cloud host (${requestHost}).`,
+        }),
+        { status: 502, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } }
+      );
+    }
+
+    // 5. Extract Image Binary Payload
     const reqContentType = request.headers.get("content-type") || "";
     let imageBuffer: ArrayBuffer;
     let imageType = "image/png";
@@ -169,12 +189,7 @@ export async function handleRemoveBgApi(request: Request): Promise<Response> {
       );
     }
 
-    // 5. Forward to Upstream Background Removal Webhook / Model
-    const upstreamUrl =
-      process.env["BG_REMOVAL_WEBHOOK_URL"] ||
-      process.env["VITE_BG_REMOVAL_WEBHOOK_URL"] ||
-      "http://localhost:5678/webhook/remove bkgrnd";
-    const isLocalUpstream = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(upstreamUrl);
+    // 6. Forward to Upstream Background Removal Webhook / Model
     // Avoid double-encoding %20 when upstreamUrl is already percent-encoded.
     const targetUrl = /\s/.test(upstreamUrl) ? encodeURI(upstreamUrl) : upstreamUrl;
 

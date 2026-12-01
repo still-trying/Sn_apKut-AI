@@ -46,6 +46,24 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error ?? new Error("Failed to read cutout image."));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function runBrowserBgRemoval(file: File): Promise<string> {
+  const { removeBackground } = await import("@imgly/background-removal");
+  const resultBlob = await removeBackground(file, {
+    model: "isnet_quint8",
+    output: { format: "image/png" },
+  });
+  return blobToDataUrl(resultBlob);
+}
+
 export function UploadZone() {
   const navigate = useNavigate();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -202,7 +220,7 @@ export function UploadZone() {
       let resultPlan = effectivePlan;
       let resultCredits: number | string = effectivePlan === "pro" ? "unlimited" : Math.max(0, effectiveCredits - 1);
       let rawResponse: Record<string, unknown> = {};
-      let usedLocalFallback = false;
+      let usedClientFallback = false;
 
       if (response.ok) {
         const resData = (await response.json()) as {
@@ -229,45 +247,39 @@ export function UploadZone() {
           // Ignore parse error
         }
 
-        // Cloud deployments cannot reach the user's localhost:5678 n8n instance;
-        // fall back to direct browser -> localhost call when the server defaults to localhost.
-        if (
-          response.status === 502 &&
-          errJson.code === "UPSTREAM_UNREACHABLE" &&
-          errJson.isLocalUpstream
-        ) {
-          let localRes: Response;
-          try {
-            // Declare loopback targetAddressSpace for Chrome Local Network Access from HTTPS pages.
-            const localInit: RequestInit & { targetAddressSpace?: "loopback" } = {
-              method: "POST",
-              headers: { "Content-Type": contentType },
-              body: binaryData,
-              targetAddressSpace: "loopback",
-            };
-            localRes = await fetch(LOCAL_WEBHOOK_URL, localInit);
-          } catch (localErr) {
-            const reason = localErr instanceof Error ? localErr.message : String(localErr);
-            throw new Error(
-              `Could not reach local n8n at http://localhost:5678/webhook/remove bkgrnd (${reason}). Allow Local Network Access for this site in Chrome, run the app locally, or tunnel n8n and set BG_REMOVAL_WEBHOOK_URL on Vercel.`,
-            );
+        if (response.status === 502 && errJson.code === "UPSTREAM_UNREACHABLE") {
+          // 1. Try local n8n webhook if server defaulted to localhost (works when LNA is permitted).
+          if (errJson.isLocalUpstream) {
+            try {
+              const localInit: RequestInit & { targetAddressSpace?: "loopback" } = {
+                method: "POST",
+                headers: { "Content-Type": contentType },
+                body: binaryData,
+                targetAddressSpace: "loopback",
+              };
+              const localRes = await fetch(LOCAL_WEBHOOK_URL, localInit);
+              if (localRes.ok) {
+                const localText = await localRes.text();
+                const localData = parseWebhookResponseText(localText);
+                rawUrl = extractUrlFromResponse(localData);
+                if (rawUrl) {
+                  rawResponse =
+                    typeof localData === "object" && localData !== null
+                      ? (localData as Record<string, unknown>)
+                      : { url: rawUrl };
+                }
+              }
+            } catch {
+              // Ignore local webhook failure and fall back to universal in-browser AI.
+            }
           }
 
-          if (!localRes.ok) {
-            const localErrText = await localRes.text().catch(() => "");
-            throw new Error(
-              `Local webhook returned status ${localRes.status}${localErrText ? `: ${localErrText}` : ""}`,
-            );
+          // 2. Universal fallback: run segmentation in-browser so any browser/profile works without n8n.
+          if (!rawUrl) {
+            rawUrl = await runBrowserBgRemoval(sourceFile);
+            rawResponse = { source: "browser-ai", model: "isnet_quint8" };
           }
-
-          const localText = await localRes.text();
-          const localData = parseWebhookResponseText(localText);
-          rawUrl = extractUrlFromResponse(localData);
-          rawResponse =
-            typeof localData === "object" && localData !== null
-              ? (localData as Record<string, unknown>)
-              : { url: rawUrl };
-          usedLocalFallback = true;
+          usedClientFallback = true;
         } else {
           const message = [errJson.error, errJson.details || errJson.upstreamMessage]
             .filter(Boolean)
@@ -280,25 +292,28 @@ export function UploadZone() {
         throw new Error('The processing service returned a response without a valid "url" field.');
       }
 
-      const outputUrl = new URL(rawUrl);
-      if (outputUrl.protocol !== "http:" && outputUrl.protocol !== "https:") {
-        throw new Error("The processing service returned an unsupported image URL scheme.");
-      }
-      if (
-        typeof window !== "undefined" &&
-        window.location.protocol === "https:" &&
-        outputUrl.protocol === "http:" &&
-        outputUrl.hostname !== "localhost" &&
-        outputUrl.hostname !== "127.0.0.1"
-      ) {
-        outputUrl.protocol = "https:";
+      let finalUrl = rawUrl;
+      if (!rawUrl.startsWith("data:image/")) {
+        const outputUrl = new URL(rawUrl);
+        if (outputUrl.protocol !== "http:" && outputUrl.protocol !== "https:") {
+          throw new Error("The processing service returned an unsupported image URL scheme.");
+        }
+        if (
+          typeof window !== "undefined" &&
+          window.location.protocol === "https:" &&
+          outputUrl.protocol === "http:" &&
+          outputUrl.hostname !== "localhost" &&
+          outputUrl.hostname !== "127.0.0.1"
+        ) {
+          outputUrl.protocol = "https:";
+        }
+        finalUrl = outputUrl.toString();
       }
 
-      const finalUrl = outputUrl.toString();
       setResultUrl(finalUrl);
       setState("done");
 
-      if (usedLocalFallback) {
+      if (usedClientFallback) {
         try {
           const creditRes = await deductUserCredit(user.id);
           resultPlan = creditRes.plan;
@@ -310,7 +325,7 @@ export function UploadZone() {
             rawResponse,
           });
         } catch (dbErr) {
-          console.warn("Local fallback DB sync warning:", dbErr);
+          console.warn("Client fallback DB sync warning:", dbErr);
         }
       }
 

@@ -49,6 +49,12 @@ export default defineConfig({
                     includeDependenciesRecursively: false,
                   },
                   {
+                    name: "vendor-bg-ai",
+                    test: /[\\/]node_modules[\\/](@imgly|onnxruntime-web)[\\/]/,
+                    priority: 12,
+                    includeDependenciesRecursively: false,
+                  },
+                  {
                     name: "vendor-ui",
                     test: /[\\/]node_modules[\\/](lucide-react|sonner|zod|date-fns|clsx|tailwind-merge|class-variance-authority)[\\/]/,
                     priority: 10,
